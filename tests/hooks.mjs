@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../web")
 
 export async function resolve(specifier, context, next) {
+  if (specifier === "next/server") return next(pathToFileURL(path.join(WEB, "node_modules/next/server.js")).href, context)
   if (specifier === "server-only") return { url: "data:text/javascript,export {}", shortCircuit: true }
   let target = null
   if (specifier.startsWith("@/")) target = path.join(WEB, specifier.slice(2))

@@ -2,6 +2,7 @@
 
 import { useId } from "react"
 import {
+  portError,
   IP_MODES,
   NOIZE_PROFILES,
   PROTOCOLS,
@@ -109,14 +110,17 @@ function Toggle({
 }
 
 export function SettingsCard({
+  reservedPorts,
   value,
   onChange,
   disabled,
 }: {
+  reservedPorts?: number[]
   value: StartOptions
   onChange: (v: StartOptions) => void
   disabled: boolean
 }) {
+  const error = portError(value.port, value.httpProxy, reservedPorts)
   const set = <K extends keyof StartOptions>(key: K, v: StartOptions[K]) => onChange({ ...value, [key]: v })
 
   return (
@@ -157,10 +161,13 @@ export function SettingsCard({
           max={65534}
           dir="ltr"
           disabled={disabled}
-          value={value.port}
+          aria-invalid={!!error}
+          aria-describedby={error ? "port-error" : undefined}
+          value={value.port || ""}
           onChange={(e) => set("port", Number(e.target.value))}
           className="min-h-11 rounded-xl border border-border bg-surface-2 px-3 font-mono text-base outline-none focus-visible:border-accent disabled:opacity-50"
         />
+        {error && <p id="port-error" role="alert" className="text-sm text-danger">{error}</p>}
       </div>
 
       <div className="flex flex-col gap-3 border-t border-border pt-4">

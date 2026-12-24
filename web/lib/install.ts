@@ -1,7 +1,7 @@
 import "server-only"
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmod, mkdir, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { promisify } from "node:util"
 import { AETHER_DIR } from "./aether"
@@ -26,7 +26,16 @@ async function download(url: string) {
   return Buffer.from(await res.arrayBuffer())
 }
 
-export async function installAether() {
+let installing: ReturnType<typeof performInstall> | null = null
+
+export function installAether() {
+  installing ??= performInstall().finally(() => {
+    installing = null
+  })
+  return installing
+}
+
+async function performInstall() {
   const asset = assetName()
   const [archive, checksumFile] = await Promise.all([
     download(RELEASE_BASE + asset),
@@ -38,13 +47,19 @@ export async function installAether() {
   if (!expected || expected !== actual) throw new Error("checksum فایل دانلودشده مطابقت ندارد")
 
   await mkdir(AETHER_DIR, { recursive: true })
-  const archivePath = path.join(AETHER_DIR, asset)
-  await writeFile(archivePath, archive)
-  await run("tar", ["-xzf", archivePath, "-C", AETHER_DIR])
-  await rm(archivePath, { force: true })
-
   const bin = path.join(AETHER_DIR, "aether")
-  await chmod(bin, 0o755)
+  // Stage on the same filesystem so readers see only complete binaries.
+  const stage = await mkdtemp(path.join(AETHER_DIR, ".install-"))
+  try {
+    const archivePath = path.join(stage, asset)
+    await writeFile(archivePath, archive)
+    await run("tar", ["-xzf", archivePath, "-C", stage])
+    const candidate = path.join(stage, "aether")
+    await chmod(candidate, 0o755)
+    await rename(candidate, bin)
+  } finally {
+    await rm(stage, { recursive: true, force: true })
+  }
   const { stdout } = await run(bin, ["--version"]).catch(() => ({ stdout: "" }))
   return { path: bin, sha256: actual, version: stdout.trim() || null }
 }

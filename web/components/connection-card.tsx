@@ -1,7 +1,7 @@
 "use client"
 
 import { Check, Copy, Loader2, Power } from "lucide-react"
-import { useState } from "react"
+import { useCopy } from "./use-copy"
 import { formatDuration, PHASE_LABEL, phaseTone } from "@/lib/labels"
 import type { AetherStatus, StartOptions } from "@/lib/types"
 
@@ -13,18 +13,14 @@ const PROTOCOL_NAME: Record<StartOptions["protocol"], string> = {
 }
 
 function CopyRow({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false)
+  const { copy, copied, failure } = useCopy(value)
   return (
     <button
       type="button"
-      onClick={() => {
-        navigator.clipboard?.writeText(value)
-        setCopied(true)
-        setTimeout(() => setCopied(false), 1500)
-      }}
+      onClick={copy}
       className="flex min-h-11 w-full items-center justify-between gap-3 rounded-xl bg-surface-2 px-3 py-2 text-start active:scale-[0.99]"
     >
-      <span className="text-xs text-muted">{label}</span>
+      <span className="flex flex-col text-xs text-muted">{label}{failure}</span>
       <span className="flex items-center gap-2 font-mono text-sm" dir="ltr">
         {value}
         {copied ? <Check className="size-4 text-accent" aria-hidden /> : <Copy className="size-4 text-muted" aria-hidden />}

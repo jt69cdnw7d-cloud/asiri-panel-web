@@ -26,7 +26,7 @@ function parsePreset(input: unknown): SavedPreset | null {
   if (!o || typeof o !== "object" || !o.options) return null
   const latency = Number(o.latencyMs)
   return {
-    options: parseOptions(o.options),
+    options: parseOptions(o.options, true),
     latencyMs: Number.isFinite(latency) ? latency : null,
     at: Number(o.at) || 0,
   }
@@ -37,7 +37,7 @@ export function loadConfig(): TunnelConfig {
     const raw = JSON.parse(readFileSync(configFile(), "utf8")) as Record<string, unknown>
     return {
       version: 1,
-      options: raw.options ? parseOptions(raw.options) : null,
+      options: raw.options ? parseOptions(raw.options, true) : null,
       lastGood: parsePreset(raw.lastGood),
       best: parsePreset(raw.best),
       updatedAt: Number(raw.updatedAt) || 0,
@@ -127,4 +127,3 @@ export function detectPersistence(input: PersistenceInput = {}): PersistenceInfo
   }
   return { ...base, persistent: true, ...mount, reason: `mounted volume ${mount.mountPoint} (${mount.fsType})` }
 }
-

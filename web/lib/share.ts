@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto"
 import type { IncomingMessage } from "node:http"
 import net from "node:net"
 import type { Duplex } from "node:stream"
-import { handleClient, type GatewayContext } from "./gateway"
+import { handleClient, ConnectionLimiter, DEFAULT_GATEWAY_LIMITS, ReplayCache, type GatewayContext } from "./gateway"
 import { buildInboundLinks, deriveInbound, handleUpgrade, type InboundRuntime } from "./inbound"
 import { notify } from "./notifier"
 import type { WsProbeTarget } from "./wsprobe"
@@ -99,6 +99,9 @@ const state: ShareState = (globalForShare.__aetherShare2 ??= {
 
 // Failed-login tracking per listener+remote address. Behind a tunnel / Railway the remote address is a proxy, so
 // instead of blocking (which would lock out legitimate users) failures are slowed down and reported.
+const gatewayLimiter = new ConnectionLimiter(DEFAULT_GATEWAY_LIMITS)
+const ssReplay = new ReplayCache()
+
 const authFails = ((globalThis as unknown as { __aetherAuthFails?: RateLimiter }).__aetherAuthFails ??= new RateLimiter({
   max: 10,
   windowMs: 60_000,
@@ -128,12 +131,20 @@ function gatewayContext(): GatewayContext {
     upstreamPort: state.upstreamPort,
     protocols: cfg.gateway.protocols,
     ssCipher: cfg.gateway.ssCipher,
+    replay: ssReplay,
     onAuthFailure,
   }
 }
 
 function accept(client: net.Socket, listener: string) {
+  const ip = client.remoteAddress ?? "?"
+  if (!gatewayLimiter.try(ip)) {
+    // Over the global or per-IP cap: drop without reading, so peers cannot queue work.
+    client.destroy()
+    return
+  }
   trackSocket(client)
+  client.once("close", () => gatewayLimiter.release(ip))
   client.on("error", () => client.destroy())
   handleClient(client, listener, gatewayContext()).catch(() => client.destroy())
 }

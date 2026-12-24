@@ -50,6 +50,7 @@ export interface ExitInfo {
 }
 
 export interface AetherStatus {
+  reservedPorts?: number[]
   binary: string | null
   running: boolean
   phase: Phase
@@ -206,16 +207,25 @@ function oneOf<T extends string>(list: readonly T[], value: unknown, fallback: T
   return list.includes(value as T) ? (value as T) : fallback
 }
 
-export function parseOptions(input: unknown): StartOptions {
+export function portError(port: number, http: boolean, reserved: number[] = []): string | null {
+  if (!Number.isInteger(port) || port < 1024 || port > 65534) return "پورت باید عدد صحیح بین ۱۰۲۴ و ۶۵۵۳۴ باشد."
+  const conflict = reserved.find(p => p === port || (http && p === port + 1))
+  return conflict ? `پورت ${conflict} برای پنل یا اشتراک‌گذاری رزرو شده است. پورت دیگری انتخاب کنید.` : null
+}
+
+export function parseOptions(input: unknown, legacyFile = false): StartOptions {
   const o = (input ?? {}) as Record<string, unknown>
-  const port = Number(o.port)
+  const raw = o.port === undefined ? DEFAULT_OPTIONS.port : o.port
+  const port = typeof raw === "number" || (typeof raw === "string" && /^\d+$/.test(raw.trim())) ? Number(raw) : NaN
+  const error = portError(port, false)
+  if (error && !legacyFile) throw new Error(error)
   return {
     protocol: oneOf(PROTOCOLS, o.protocol, DEFAULT_OPTIONS.protocol),
     transport: oneOf(TRANSPORTS, o.transport, DEFAULT_OPTIONS.transport),
     scan: oneOf(SCAN_MODES, o.scan, DEFAULT_OPTIONS.scan),
     ip: oneOf(IP_MODES, o.ip, DEFAULT_OPTIONS.ip),
     noize: oneOf(NOIZE_PROFILES, o.noize, DEFAULT_OPTIONS.noize),
-    port: Number.isInteger(port) && port >= 1024 && port <= 65534 ? port : DEFAULT_OPTIONS.port,
+    port: error ? DEFAULT_OPTIONS.port : port,
     httpProxy: o.httpProxy === true,
     quickReconnect: o.quickReconnect !== false,
   }

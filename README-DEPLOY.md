@@ -403,3 +403,18 @@ To put a Cloudflare domain in front of the panel: set `ORIGIN` in `worker/wrangl
 | TCP relay "error" | `RELAY_PORT` equals `PORT` or `PORT+1`, or is in use |
 | Tunnel keeps restarting | check `INBOUND_PUBLIC_HOST` and forward the Upgrade header in the reverse proxy, or set `INBOUND_WS=off` |
 | VLESS/Trojan won't connect | sharing must be on; the domain must be on 443 with TLS; the Upgrade header must pass |
+
+
+---
+
+## Upgrade notes (this branch)
+
+- **Requirements:** Node 22, pnpm 10. Run `pnpm install --frozen-lockfile`, then `pnpm typecheck`, `pnpm test`, `pnpm build` (and `pnpm -C worker typecheck`).
+- Next.js was patched to 16.4.5; `pnpm audit` reports no known vulnerabilities.
+- New optional env: `TRUSTED_PROXY_COUNT` (0/1/2…, required when the panel is behind a proxy that is not Railway/Render), `GATEWAY_MAX_CONNECTIONS` (default 1024), `GATEWAY_MAX_PER_IP` (default 32), `GATEWAY_MAX_PREAUTH_BYTES` (default 65536).
+- `/api/aether/status?since=<id>` returns only log lines after `<id>`; the default response is unchanged.
+- The Aether child no longer receives `PANEL_*`, `NOTIFY_*` or `SHARE_*` variables.
+- `/stop` cancels a best-config run and leaves the tunnel stopped; `/start` during a run returns 409 (Persian message).
+- Dockerfile is multi-stage and runs `node server.mjs` directly so SIGTERM stops the tunnel and exits cleanly. It still runs as root so existing host-mounted volumes keep their ownership; see the migration note below before changing that.
+- Rollback: `git revert <commit>` (or check out the previous tag) and restart. The tunnel config format (version 1) and all credentials in memory are unchanged; a rollback does not rewrite `tunnel-config.json`.
+- Manual smoke test: start the panel, connect a client with a generated link, verify SOCKS5/HTTP/SS through the gateway with a real client, stop/start the tunnel, restart the panel and confirm AUTO_START restores the saved options.

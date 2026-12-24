@@ -2,6 +2,7 @@
 
 import { Check, Copy, Dices, Globe, Loader2, Power, Save, Send } from "lucide-react"
 import { useEffect, useState } from "react"
+import { useCopy } from "./use-copy"
 import type { RelayInfo, RelayPhase, ShareSettings, ShareStatus } from "@/lib/types"
 
 const ALPHABET = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -12,13 +13,7 @@ function randomString(len: number) {
 }
 
 function CopyField({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false)
-
-  async function copy() {
-    await navigator.clipboard.writeText(value)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
-  }
+  const { copy, copied, failure } = useCopy(value)
 
   return (
     <div className="flex items-center gap-2 rounded-xl bg-surface-2 py-1 ps-3 pe-1">
@@ -27,6 +22,7 @@ function CopyField({ label, value }: { label: string; value: string }) {
         <span className="truncate font-mono text-sm" dir="ltr">
           {value}
         </span>
+        {failure}
       </div>
       <button
         type="button"
@@ -41,13 +37,7 @@ function CopyField({ label, value }: { label: string; value: string }) {
 }
 
 function CopyBlock({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false)
-
-  async function copy() {
-    await navigator.clipboard.writeText(value)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
-  }
+  const { copy, copied, failure } = useCopy(value)
 
   return (
     <div className="flex flex-col gap-2 rounded-xl bg-surface-2 p-3">
@@ -62,6 +52,7 @@ function CopyBlock({ label, value }: { label: string; value: string }) {
           {copied ? "کپی شد" : "کپی همه"}
         </button>
       </div>
+      {failure}
       <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs leading-relaxed" dir="ltr">
         {value}
       </pre>
@@ -231,7 +222,7 @@ export function ShareCard({
 
       <details className="group rounded-2xl border border-border">
         <summary className="flex min-h-11 cursor-pointer items-center justify-between px-3 text-sm font-medium">
-          تنظیمات اشتراک (ثابت‌کردن آدرس و رمز)
+          تنظیمات اشتراک
           {active && <span className="text-xs font-normal text-muted">برای تغییر، ابتدا متوقف کنید</span>}
         </summary>
 
@@ -301,8 +292,12 @@ export function ShareCard({
           </label>
 
           <p className="text-xs leading-relaxed text-muted">
-            نام کاربری و رمز فقط حروف انگلیسی، عدد و <span dir="ltr">. _ ~ -</span> می‌پذیرند. مقدارها ذخیره می‌شوند و با قطع و وصل
-            شدن عوض نمی‌شوند.
+            نام کاربری و رمز فقط حروف انگلیسی، عدد و <span dir="ltr">. _ ~ -</span> می‌پذیرند.
+          </p>
+          <p className="text-xs leading-relaxed text-muted">
+            تغییرات این بخش با قطع و وصل تونل حفظ می‌شوند، اما فقط تا راه‌اندازی مجدد پنل معتبرند.
+            برای ماندگاری، متغیرهای محیطی <bdi dir="ltr">SHARE_USERNAME</bdi> و <bdi dir="ltr">SHARE_PASSWORD</bdi> را در سرور تنظیم کنید.
+            برای شروع خودکار هم <bdi dir="ltr">SHARE_AUTO=1</bdi> را قرار دهید.
           </p>
 
           <button
@@ -312,7 +307,7 @@ export function ShareCard({
             className="flex min-h-11 items-center justify-center gap-2 rounded-xl border border-accent/40 bg-accent/10 px-4 text-sm font-medium text-accent disabled:opacity-50"
           >
             <Save className="size-4" aria-hidden />
-            ذخیره‌ی تنظیمات
+            اعمال تنظیمات
           </button>
         </div>
       </details>

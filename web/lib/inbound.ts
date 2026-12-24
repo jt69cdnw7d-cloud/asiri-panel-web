@@ -58,15 +58,15 @@ export function buildInboundLinks(cfg: InboundConfig, ident: InboundIdentity, _p
   if (cfg.vless) {
     out.push({
       protocol: "vless-ws",
-      label: "VLESS + WebSocket + TLS",
-      uri: `vless://${ident.uuid}@${host}:443?encryption=none&security=tls&insecure=0&type=ws&host=${host}&allowInsecure=0&alpn=http%2F1.1&sni=${host}&fp=chrome&path=${path}#${encodeURIComponent(`${name}-VLESS-WS`)}`,
+      label: cfg.tls ? "VLESS + WebSocket + TLS" : "VLESS + WebSocket",
+      uri: `vless://${ident.uuid}@${host}:${cfg.publicPort}?${cfg.tls ? `encryption=none&security=tls&insecure=0&type=ws&host=${host}&allowInsecure=0&alpn=http%2F1.1&sni=${host}&fp=chrome&path=${path}` : `encryption=none&security=none&type=ws&host=${host}&path=${path}`}#${encodeURIComponent(`${name}-VLESS-WS`)}`,
     })
   }
   if (cfg.trojan) {
     out.push({
       protocol: "trojan-ws",
-      label: "Trojan + WebSocket + TLS",
-      uri: `trojan://${ident.uuid}@${host}:443?allowInsecure=0&fp=chrome&host=${host}&type=ws&security=tls&sni=${host}&insecure=0&path=${path}&alpn=http%2F1.1#${encodeURIComponent(`${name}-Trojan-WS`)}`,
+      label: cfg.tls ? "Trojan + WebSocket + TLS" : "Trojan + WebSocket",
+      uri: `trojan://${ident.uuid}@${host}:${cfg.publicPort}?${cfg.tls ? `allowInsecure=0&fp=chrome&host=${host}&type=ws&security=tls&sni=${host}&insecure=0&path=${path}&alpn=http%2F1.1` : `security=none&type=ws&host=${host}&path=${path}`}#${encodeURIComponent(`${name}-Trojan-WS`)}`,
     })
   }
   return out

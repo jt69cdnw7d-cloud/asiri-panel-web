@@ -49,3 +49,28 @@ server.emit = (event, ...args) => {
 server.listen(port, hostname, () => {
   console.log(`> ASiRi panel ready on http://${hostname}:${port}`)
 })
+
+// Graceful shutdown: stop accepting, stop the tunnel/relay, then exit. Docker sends SIGTERM to this
+// process directly (no `sh -c pnpm` wrapper), so the Aether child and its listeners are released promptly.
+let shuttingDown = false
+async function shutdown(signal) {
+  if (shuttingDown) return
+  shuttingDown = true
+  console.log(`> ${signal} received, shutting down`)
+  const stopped = new Promise((resolve) => {
+    const user = process.env.PANEL_USER
+    const pass = process.env.PANEL_PASSWORD
+    const finish = () => resolve()
+    if (!user || !pass) return finish()
+    const auth = "Basic " + Buffer.from(`${user}:${pass}`).toString("base64")
+    fetch(`http://127.0.0.1:${port}/api/aether/stop`, { method: "POST", headers: { ["Authorization"]: auth }, signal: AbortSignal.timeout(8000) })
+      .then(finish)
+      .catch(finish)
+  })
+  server.close()
+  await Promise.race([stopped, new Promise((r) => setTimeout(r, 9000))])
+  server.closeAllConnections?.()
+  setTimeout(() => process.exit(0), 200).unref?.()
+}
+process.on("SIGTERM", () => void shutdown("SIGTERM"))
+process.on("SIGINT", () => void shutdown("SIGINT"))

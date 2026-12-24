@@ -3,6 +3,8 @@ import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync, mkdirSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { parsePort } from "./relay"
+import { portError } from "./types"
 import { saveOptions } from "./config-store"
 import { autoStartShare, getShareStatus, stopShare } from "./share"
 import type { AetherStatus, ExitInfo, LogLine, Phase, StartOptions } from "./types"
@@ -10,6 +12,15 @@ import type { AetherStatus, ExitInfo, LogLine, Phase, StartOptions } from "./typ
 // Serverless deployments expose /var/task as the working directory, which is read-only.
 // Always keep the downloaded binary and runtime files in the writable OS temp directory.
 export const AETHER_DIR = path.join(os.tmpdir(), ".aether")
+
+const SCRUB_ENV = /^(PANEL_|NOTIFY_|SHARE_)/
+
+/** The Aether child must not inherit panel credentials or notification/share settings. */
+export function aetherChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base, NO_COLOR: "1", TERM: "dumb" }
+  for (const key of Object.keys(env)) if (SCRUB_ENV.test(key)) delete env[key]
+  return env
+}
 
 const MAX_LOGS = 500
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g
@@ -138,7 +149,15 @@ export function buildArgs(o: StartOptions): string[] {
   return args
 }
 
+function reservedPorts() {
+  const env = process.env
+  return [parsePort(env.PORT) ?? 3000, parsePort(env.RELAY_PORT ?? env.RAILWAY_TCP_APPLICATION_PORT),
+    parsePort(env.GATEWAY_PORT)].filter((p): p is number => p !== null)
+}
+
 export function startAether(options: StartOptions, opts: { persist?: boolean } = {}) {
+  const conflict = portError(options.port, options.httpProxy, reservedPorts())
+  if (conflict) throw new Error(conflict)
   if (state.proc) throw new Error("Aether در حال اجراست. ابتدا آن را متوقف کنید.")
   const bin = findBinary()
   if (!bin) throw new Error("فایل اجرایی Aether پیدا نشد. ابتدا آن را نصب کنید.")
@@ -164,7 +183,7 @@ export function startAether(options: StartOptions, opts: { persist?: boolean } =
   const proc = spawn(bin, args, {
     cwd: AETHER_DIR,
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, NO_COLOR: "1", TERM: "dumb" },
+    env: aetherChildEnv(),
   })
   state.proc = proc
   attachStream(proc.stdout)
@@ -196,37 +215,61 @@ export function getProxyPort(): number | null {
   return state.phase === "connected" && state.options ? state.options.port : null
 }
 
+/**
+ * Terminates a child without ever hanging: resolves on exit or spawn error, and escalates to
+ * SIGKILL after a grace period. A process that already exited or failed to spawn must not block a caller.
+ */
+function terminate(proc: ChildProcess, markStopped: boolean): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false
+    let timer: NodeJS.Timeout | null = null
+    const finish = () => {
+      if (done) return
+      done = true
+      if (timer) clearTimeout(timer)
+      resolve()
+    }
+    proc.once("exit", finish)
+    proc.once("error", finish)
+    if (proc.exitCode !== null || proc.signalCode !== null) return finish()
+    timer = setTimeout(() => {
+      try {
+        proc.kill("SIGKILL")
+      } catch {
+        /* already gone */
+      }
+      // SIGKILL cannot be ignored; give the kernel a moment to reap it, then stop waiting.
+      setTimeout(finish, 250).unref?.()
+    }, 3000)
+    try {
+      proc.kill("SIGTERM")
+    } catch {
+      finish()
+    }
+  })
+}
+
 export async function stopAether(): Promise<void> {
   state.wanted = false
   await stopShare()
   const proc = state.proc
   if (!proc) {
     state.phase = "stopped"
-    return Promise.resolve()
+    return
   }
   state.stopRequested = true
-  return new Promise((resolve) => {
-    const killTimer = setTimeout(() => proc.kill("SIGKILL"), 3000)
-    proc.once("exit", () => {
-      clearTimeout(killTimer)
-      resolve()
-    })
-    proc.kill("SIGTERM")
-  })
+  await terminate(proc, true)
+  state.proc = null
+  state.phase = "stopped"
 }
 
 /** Stops only the Aether process (keeps `wanted` and the share relay). Used for watchdog restarts and best-config. */
 export function killAether(): Promise<void> {
   const proc = state.proc
   if (!proc) return Promise.resolve()
-  state.stopRequested = true
-  return new Promise((resolve) => {
-    const killTimer = setTimeout(() => proc.kill("SIGKILL"), 3000)
-    proc.once("exit", () => {
-      clearTimeout(killTimer)
-      resolve()
-    })
-    proc.kill("SIGTERM")
+  // Does not set stopRequested: best-config immediately restarts, and a later crash should still report an error.
+  return terminate(proc, false).then(() => {
+    if (state.proc === proc) state.proc = null
   })
 }
 
@@ -253,6 +296,7 @@ export function getRuntime() {
 export function getStatus(): Omit<AetherStatus, "savedOptions" | "autoStart" | "persistence" | "watchdog" | "bestConfig" | "lastGood" | "notify"> {
   const now = Date.now()
   return {
+    reservedPorts: reservedPorts(),
     binary: findBinary(),
     running: Boolean(state.proc),
     phase: state.phase,

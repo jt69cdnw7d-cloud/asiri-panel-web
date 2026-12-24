@@ -1,8 +1,8 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import useSWR from "swr"
-import { DEFAULT_OPTIONS, type AetherStatus, type StartOptions } from "@/lib/types"
+import { DEFAULT_OPTIONS, portError, type AetherStatus, type StartOptions } from "@/lib/types"
 import { BestCard } from "./best-card"
 import { ConnectionCard } from "./connection-card"
 import { ExitCard } from "./exit-card"
@@ -14,7 +14,12 @@ import { SettingsCard } from "./settings-card"
 import { ShareCard } from "./share-card"
 import { StatusPill } from "./status-pill"
 
-const fetcher = (url: string) => fetch(url, { cache: "no-store" }).then((r) => r.json() as Promise<AetherStatus>)
+async function fetcher(url: string): Promise<AetherStatus> {
+  const response = await fetch(url, { cache: "no-store" })
+  // Reject failed polls so SWR retains the last successful status.
+  if (!response.ok) throw new Error(`Status HTTP ${response.status}`)
+  return response.json()
+}
 
 async function postJson<T>(url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -28,9 +33,16 @@ async function postJson<T>(url: string, body?: unknown): Promise<T> {
 }
 
 export function Dashboard({ initialStatus }: { initialStatus: AetherStatus }) {
-  const { data, mutate } = useSWR("/api/aether/status", fetcher, {
+  const [visible, setVisible] = useState(true)
+  useEffect(() => {
+    const onVisibility = () => setVisible(!document.hidden)
+    document.addEventListener("visibilitychange", onVisibility)
+    return () => document.removeEventListener("visibilitychange", onVisibility)
+  }, [])
+  const { data, error, mutate } = useSWR("/api/aether/status", fetcher, {
     fallbackData: initialStatus,
-    refreshInterval: 1500,
+    // Stop polling while the tab is hidden; resume and refresh on return.
+    refreshInterval: visible ? 1500 : 0,
   })
   const status = data ?? initialStatus
   const [draft, setDraft] = useState<StartOptions>(initialStatus.options ?? initialStatus.savedOptions ?? DEFAULT_OPTIONS)
@@ -52,10 +64,12 @@ export function Dashboard({ initialStatus }: { initialStatus: AetherStatus }) {
     }
   }
 
-  const toggle = () =>
-    act(() =>
-      status.running ? postJson("/api/aether/stop") : postJson<AetherStatus>("/api/aether/start", draft),
-    )
+  // Actions that drop live connections need explicit confirmation.
+  const confirmDrop = (what: string) => window.confirm(`${what}\n\nهمه‌ی اتصال‌های فعال قطع خواهند شد. ادامه دهید؟`)
+  const toggle = () => {
+    if (status.running && !confirmDrop("تونل را متوقف کنید؟")) return
+    act(() => (status.running ? postJson("/api/aether/stop") : postJson<AetherStatus>("/api/aether/start", draft)))
+  }
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col gap-4 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
@@ -82,13 +96,19 @@ export function Dashboard({ initialStatus }: { initialStatus: AetherStatus }) {
         <StatusPill phase={status.phase} />
       </header>
 
+      {error && (
+        <p role="alert" className="rounded-2xl border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-warn">
+          ارتباط با سرور قطع شد. آخرین وضعیت دریافتی نمایش داده می‌شود. در حال تلاش برای اتصال مجدد…
+        </p>
+      )}
+
       <PersistenceBanner persistence={status.persistence} />
 
       <main className="flex flex-col gap-4">
         {!status.binary ? (
           <InstallCard onInstall={() => act(() => postJson("/api/aether/install"))} busy={busy} />
         ) : (
-          <ConnectionCard status={status} options={options} busy={busy} onToggle={toggle} />
+          <ConnectionCard status={status} options={options} busy={busy || (!status.running && !!portError(draft.port, draft.httpProxy, status.reservedPorts))} onToggle={toggle} />
         )}
 
         {actionError && (
@@ -103,7 +123,10 @@ export function Dashboard({ initialStatus }: { initialStatus: AetherStatus }) {
             tunnelReady={status.phase === "connected"}
             busy={busy}
             onStart={() => act(() => postJson("/api/aether/share/start"))}
-            onStop={() => act(() => postJson("/api/aether/share/stop"))}
+            onStop={() => {
+              if (!confirmDrop("اشتراک را متوقف کنید؟")) return
+              act(() => postJson("/api/aether/share/stop"))
+            }}
             onSave={(settings) => act(() => postJson("/api/aether/share/settings", settings))}
           />
         )}
@@ -120,7 +143,7 @@ export function Dashboard({ initialStatus }: { initialStatus: AetherStatus }) {
           />
         )}
 
-        <SettingsCard value={options} onChange={setDraft} disabled={status.running || status.bestConfig.state === "running"} />
+        <SettingsCard reservedPorts={status.reservedPorts} value={options} onChange={setDraft} disabled={status.running || status.bestConfig.state === "running"} />
 
         <HealthCard status={status} />
 

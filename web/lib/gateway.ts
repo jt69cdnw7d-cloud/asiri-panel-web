@@ -16,7 +16,9 @@ export interface GatewayContext {
   upstreamPort: number | null
   protocols: GatewayProtocol[]
   ssCipher: SsCipher
+  replay?: ReplayCache
   onAuthFailure: (listener: string, remote: string | undefined) => Promise<void>
+  limits?: GatewayLimits
 }
 
 export const HANDSHAKE_TIMEOUT_MS = 15_000
@@ -55,11 +57,88 @@ export function safeEqual(a: Buffer | string, b: string) {
   return ab.length === bb.length && timingSafeEqual(ab, bb)
 }
 
-export function socketReader(sock: net.Socket) {
+export interface GatewayLimits {
+  /** Total concurrent relay connections across both listeners. */
+  maxConnections: number
+  /** Per source address (behind a proxy this may be one IP for many users; raise it deliberately). */
+  maxPerIp: number
+  /** Bytes buffered before the protocol is identified; prevents slow-loris/memory exhaustion. */
+  maxPreauthBytes: number
+}
+
+export const DEFAULT_GATEWAY_LIMITS: GatewayLimits = {
+  maxConnections: Number(process.env.GATEWAY_MAX_CONNECTIONS) > 0 ? Number(process.env.GATEWAY_MAX_CONNECTIONS) : 1024,
+  maxPerIp: Number(process.env.GATEWAY_MAX_PER_IP) > 0 ? Number(process.env.GATEWAY_MAX_PER_IP) : 32,
+  maxPreauthBytes: Number(process.env.GATEWAY_MAX_PREAUTH_BYTES) > 0 ? Number(process.env.GATEWAY_MAX_PREAUTH_BYTES) : 64 * 1024,
+}
+
+/** Bounded per-IP + global admission counter. */
+export class ConnectionLimiter {
+  private readonly total = { n: 0 }
+  private readonly perIp = new Map<string, number>()
+
+  private readonly limits: GatewayLimits
+
+  constructor(limits: GatewayLimits) {
+    this.limits = limits
+  }
+
+  try(ip: string): boolean {
+    if (this.total.n >= this.limits.maxConnections) return false
+    const n = this.perIp.get(ip) ?? 0
+    if (n >= this.limits.maxPerIp) return false
+    this.total.n += 1
+    this.perIp.set(ip, n + 1)
+    return true
+  }
+
+  release(ip: string) {
+    this.total.n = Math.max(0, this.total.n - 1)
+    const n = (this.perIp.get(ip) ?? 0) - 1
+    if (n <= 0) this.perIp.delete(ip)
+    else this.perIp.set(ip, n)
+  }
+}
+
+/** Bounded replay cache: duplicate salts indicate replay or a broken RNG, so reject them. */
+export class ReplayCache {
+  private readonly seen = new Set<string>()
+  private readonly max: number
+
+  constructor(max = 4096) {
+    this.max = max
+  }
+
+  accept(salt: Buffer): boolean {
+    const key = salt.toString("hex")
+    if (this.seen.has(key)) return false
+    this.seen.add(key)
+    if (this.seen.size > this.max) {
+      for (const old of this.seen) {
+        this.seen.delete(old)
+        if (this.seen.size <= this.max) break
+      }
+    }
+    return true
+  }
+
+  get size() {
+    return this.seen.size
+  }
+}
+
+export function socketReader(sock: net.Socket, maxPreauthBytes = DEFAULT_GATEWAY_LIMITS.maxPreauthBytes) {
   let buf = Buffer.alloc(0)
   let wake: (() => void) | null = null
   let closed = false
   const onData = (d: Buffer) => {
+    if (buf.length + d.length > maxPreauthBytes) {
+      closed = true
+      buf = Buffer.alloc(0)
+      wake?.()
+      wake = null
+      return
+    }
     buf = Buffer.concat([buf, d])
     wake?.()
   }
@@ -72,6 +151,7 @@ export function socketReader(sock: net.Socket) {
   const ensure = async (n: number) => {
     while (buf.length < n) {
       if (closed) throw new Error("socket closed")
+      if (buf.length > maxPreauthBytes) throw new Error("pre-auth buffer overflow")
       await new Promise<void>((resolve) => (wake = resolve))
       wake = null
     }
@@ -212,7 +292,8 @@ async function handleHttpConnect(client: net.Socket, listener: string, ctx: Gate
     client.end("HTTP/1.1 405 Method Not Allowed\r\nAllow: CONNECT\r\nConnection: close\r\n\r\n")
     return
   }
-  const auth = lines.slice(1).find((l) => /^proxy-authorization:/i.test(l))?.split(":").slice(1).join(":").trim() ?? ""
+  const authHeader = lines.slice(1).find((l) => l.toLowerCase().startsWith("proxy-authorization:"))
+    const auth = authHeader ? authHeader.slice("proxy-authorization:".length).trim() : ""
   const [scheme, encoded] = auth.split(/\s+/)
   let ok = false
   if (/^basic$/i.test(scheme ?? "") && encoded) {
@@ -393,12 +474,14 @@ async function handleShadowsocks(client: net.Socket, listener: string, ctx: Gate
   const codec = createSsCodec(ctx.ssCipher, ctx.password)
   const dec = codec.decryptor()
   const enc = codec.encryptor()
-  const initial = reader.detach()
+  const replay = ctx.replay ?? new ReplayCache()
+  let initial: Buffer
 
   let plain = Buffer.alloc(0)
   let upstream: net.Socket | null = null
   let connecting = false
   let dead = false
+  let upstreamDrain = false
   const queue: Buffer[] = []
 
   const fail = async () => {
@@ -412,11 +495,23 @@ async function handleShadowsocks(client: net.Socket, listener: string, ctx: Gate
     upstream?.destroy()
   }
 
+  // Reject a repeated salt before doing any work: replayed handshakes and RNG collisions both show up here.
+  await reader.ensure(SS_SPECS[ctx.ssCipher].saltLen)
+  if (!replay.accept(reader.peek().subarray(0, SS_SPECS[ctx.ssCipher].saltLen))) {
+    void fail()
+    return
+  }
+  initial = reader.detach()
+
   const toUpstream = (data: Buffer) => {
     if (!upstream) return queue.push(data)
-    if (!upstream.write(data)) {
+    if (!upstream.write(data) && !upstreamDrain) {
+      upstreamDrain = true
       client.pause()
-      upstream.once("drain", () => client.resume())
+      upstream.once("drain", () => {
+        upstreamDrain = false
+        if (!dead && !client.destroyed) client.resume()
+      })
     }
   }
 
@@ -441,8 +536,8 @@ async function handleShadowsocks(client: net.Socket, listener: string, ctx: Gate
       })
       up.sock.resume()
       if (up.rest.length) client.write(enc.seal(up.rest))
-      if (rest.length) up.sock.write(rest)
-      for (const q of queue.splice(0)) up.sock.write(q)
+      if (rest.length) toUpstream(rest)
+      for (const q of queue.splice(0)) toUpstream(q)
     } catch {
       client.destroy()
     }

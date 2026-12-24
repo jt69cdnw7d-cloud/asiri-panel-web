@@ -1,5 +1,5 @@
 import "server-only"
-import { findBinary, getRuntime, killAether, logLine, setMaintenance, setWanted, startAether } from "./aether"
+import { findBinary, getRuntime, killAether, logLine, setMaintenance, setWanted, startAether, stopAether } from "./aether"
 import { loadConfig, saveConfig } from "./config-store"
 import { probeSocks } from "./probe"
 import { DEFAULT_OPTIONS, PROTOCOLS, SCAN_MODES, TRANSPORTS, type BestConfigStatus, type BestResult, type Protocol, type ScanMode, type StartOptions, type Transport } from "./types"
@@ -12,6 +12,7 @@ const DEFAULT_SCANS: ScanMode[] = ["turbo", "balanced"]
 interface Job {
   status: BestConfigStatus
   cancel: boolean
+  finished?: Promise<void>
 }
 
 const g = globalThis as unknown as { __aetherBest?: Job }
@@ -106,8 +107,18 @@ export function cancelBest() {
   if (job.status.state === "running") job.cancel = true
 }
 
+/** Unlike cancelling the sweep alone, an explicit stop also revokes the user's restart intent. */
+export async function stopTunnel() {
+  cancelBest()
+  await Promise.all([stopAether(), job.finished])
+}
+
+export function assertNoSweep() {
+  if (job.status.state === "running") throw new Error("جستجوی بهترین کانفیگ در حال اجراست. ابتدا آن را لغو کنید یا تا پایان آن صبر کنید.")
+}
+
 export function startBest(input: unknown): void {
-  if (job.status.state === "running") throw new Error("جستجوی بهترین کانفیگ در حال اجراست.")
+  assertNoSweep()
   if (!findBinary()) throw new Error("فایل اجرایی Aether پیدا نشد. ابتدا آن را نصب کنید.")
   const rt = getRuntime()
   if (rt.phase === "starting" || rt.phase === "scanning" || rt.phase === "connecting") {
@@ -132,7 +143,7 @@ export function startBest(input: unknown): void {
     message: null,
   }
   setMaintenance(true)
-  void run(base, candidates, wasRunning).catch((err: Error) => {
+  job.finished = run(base, candidates, wasRunning).catch((err: Error) => {
     job.status = { ...job.status, state: "failed", finishedAt: Date.now(), message: err.message }
     setMaintenance(false)
   })
@@ -183,7 +194,7 @@ async function run(base: StartOptions, candidates: ReturnType<typeof buildCandid
   if (!wasRunning) setWanted(false) // candidates set `wanted`; do not let the watchdog revive a tunnel the user never started
 
   const restore = cancelled && !winner ? base : next
-  if (wasRunning && restore) {
+  if (wasRunning && getRuntime().wanted && restore) {
     try {
       startAether(restore, { persist: false })
     } catch (err) {
